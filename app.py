@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 # ==========================================
 
 BASE_URL = "https://api.inferway.ai/v1"
-MODEL = "deepseek/deepseek-v4.1-flash-1214"
+MODEL = "qwen/qwen4-35b-a3b-uncensored"
 API_KEY = os.environ.get("INFERWAY_API_KEY")
 
 MAX_FILE_SIZE = 70 * 1024 * 1024
