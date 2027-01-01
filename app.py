@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 BASE_URL = "https://api.inferway.ai/v1"
+MODEL = "deepseek/deepseek-v4.1-flash-1214"
 
 
 def get_api_key():
@@ -19,92 +20,66 @@ def get_api_key():
     return key
 
 
-def api_request(path, payload=None):
+def api_request(path, payload=None, stream=False):
+    url = BASE_URL + path
     headers = {
         "Authorization": f"Bearer {get_api_key()}",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream" if stream else "application/json",
     }
 
-    data = json.dumps(payload).encode("utf-8") if payload else None
-
-    request = urllib.request.Request(
-        BASE_URL + path,
-        data=data,
-        headers=headers,
-        method="POST" if payload else "GET"
-    )
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
 
     for attempt in range(3):
+        request = urllib.request.Request(
+            url, data=data, headers=headers, method="POST" if data else "GET"
+        )
+
         try:
-            return urllib.request.urlopen(request, timeout=120)
+            response = urllib.request.urlopen(request, timeout=120)
+            return response
 
         except urllib.error.HTTPError as error:
             body = error.read().decode("utf-8", errors="replace")
             try:
-                parsed = json.loads(body)
-                error_code = parsed.get("error", {}).get("code", "unknown")
+                details = json.loads(body)
+                error_code = details.get("error", {}).get("code", "unknown")
             except Exception:
                 error_code = "unknown"
 
-            raise RuntimeError(
-                f"HTTP {error.code} | Error code: {error_code} | {body[:1000]}"
+            message = (
+                f"API error: HTTP {error.code}; "
+                f"error code: {error_code}; response: {body[:1000]}"
             )
 
-        except Exception:
-            if attempt == 2:
-                raise
-            time.sleep(2 ** attempt)
+            if error.code >= 500 and attempt < 2:
+                time.sleep(attempt + 1)
+                continue
+
+            raise RuntimeError(message)
+
+        except Exception as error:
+            if attempt < 2:
+                time.sleep(attempt + 1)
+                continue
+            raise RuntimeError(f"Connection error: {error}")
 
 
-def load_models():
+def get_models():
     response = api_request("/models")
     try:
         result = json.loads(response.read().decode("utf-8"))
+        return result.get("data", [])
     finally:
         response.close()
 
-    models = []
-    for item in result.get("data", []):
-        model_id = item.get("id")
-        context = item.get("context_length")
 
-        if model_id and isinstance(context, int):
-            models.append({
-                "id": model_id,
-                "context_length": context
-            })
-
-    return models
-
-
-try:
-    MODELS = load_models()
-    MODEL_CHOICES = [m["id"] for m in MODELS]
-    MODEL_STATUS = f"{len(MODELS)} models retrieved."
-except Exception as error:
-    MODELS = []
-    MODEL_CHOICES = []
-    MODEL_STATUS = f"Model discovery failed: {error}"
-
-
-def stream_chat(message, history, selected_model):
-    if not selected_model:
-        yield "Please select a model first."
+def stream_chat(message, history):
+    if not message.strip():
+        yield "Please enter a message."
         return
 
-    model = next(
-        (m for m in MODELS if m["id"] == selected_model),
-        None
-    )
-
-    if not model:
-        yield "Selected model is unavailable."
-        return
-
-    messages = [{
-        "role": "system",
-        "content": "You are My AI Studio, a helpful assistant for coding, writing and safe file editing."
-    }]
+    messages = []
 
     for item in history or []:
         if isinstance(item, dict):
@@ -116,16 +91,19 @@ def stream_chat(message, history, selected_model):
     messages.append({"role": "user", "content": message})
 
     payload = {
-        "model": selected_model,
+        "model": MODEL,
         "messages": messages,
-        "stream": True,
-        "max_tokens": model["context_length"]
+        "stream": True
     }
 
-    output = ""
+    full_response = ""
 
     try:
-        response = api_request("/chat/completions", payload)
+        response = api_request(
+            "/chat/completions",
+            payload=payload,
+            stream=True
+        )
 
         try:
             for raw_line in response:
@@ -139,62 +117,31 @@ def stream_chat(message, history, selected_model):
                 if data == "[DONE]":
                     break
 
-                event = json.loads(data)
-                choices = event.get("choices", [])
+                try:
+                    chunk = json.loads(data)
+                    choices = chunk.get("choices", [])
 
-                if choices:
-                    token = choices[0].get("delta", {}).get("content", "")
+                    if not choices:
+                        continue
+
+                    delta = choices[0].get("delta", {})
+                    token = delta.get("content", "")
+
                     if token:
-                        output += token
-                        print(token, end="", flush=True)
-                        yield output
+                        full_response += token
+                        yield full_response
+
+                except json.JSONDecodeError:
+                    continue
 
         finally:
             response.close()
 
+        if not full_response:
+            yield "The API returned no response text."
+
     except Exception as error:
-        yield f"API error: {error}"
-
-
-with gr.Blocks(title="My AI Studio") as demo:
-    gr.Markdown("# My AI Studio")
-    gr.Markdown("Inferway-powered AI workspace")
-
-    gr.Markdown(f"**Model discovery:** {MODEL_STATUS}")
-
-    model_selector = gr.Dropdown(
-        choices=MODEL_CHOICES,
-        label="Choose your AI model",
-        interactive=True,
-        value=None
-    )
-
-    chatbot = gr.Chatbot(type="messages", height=500)
-    message_box = gr.Textbox(
-        placeholder="Ask My AI Studio anything...",
-        label="Your message"
-    )
-
-    def submit_message(message, history, selected_model):
-        if not message.strip():
-            yield history, ""
-            return
-
-        history = history or []
-        history.append({"role": "user", "content": message})
-
-        answer = ""
-
-        for partial in stream_chat(message, history[:-1], selected_model):
-            answer = partial
-            updated = history + [{"role": "assistant", "content": answer}]
-            yield updated, ""
-
-    message_box.submit(
-        submit_message,
-        inputs=[message_box, chatbot, model_selector],
-        outputs=[chatbot, message_box]
-    )
+        yield str(error)
 
 
 app = FastAPI()
@@ -202,22 +149,43 @@ app = FastAPI()
 
 @app.get("/health")
 def health():
-    return JSONResponse({"status": "ok"})
+    return {"status": "ok"}
 
 
 @app.get("/models")
-def models_endpoint():
-    return JSONResponse({
-        "status": MODEL_STATUS,
-        "models": MODELS
-    })
+def models():
+    try:
+        available = get_models()
+        selected = next(
+            (item for item in available if item.get("id") == MODEL),
+            None
+        )
 
+        return {
+            "status": "model found" if selected else "model not found",
+            "selected_model": MODEL,
+            "model_details": selected
+        }
+
+    except Exception as error:
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(error)}
+        )
+
+
+demo = gr.ChatInterface(
+    fn=stream_chat,
+    title="My AI Studio",
+    description=f"Connected model: {MODEL}",
+    type="messages"
+)
 
 app = gr.mount_gradio_app(app, demo, path="/")
 
 
 if __name__ == "__main__":
     import uvicorn
+
     port = int(os.environ.get("PORT", 10000))
-    print(f"My AI Studio starting on port {port}", flush=True)
     uvicorn.run(app, host="0.0.0.0", port=port)
