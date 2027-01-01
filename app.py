@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 BASE_URL = "https://api.inferway.ai/v1"
-MODEL = "deepseek/deepseek-v4.1-flash-1214"
+MODEL = "qwen/qwen4-35b-a3b-uncensored"
 
 
 def get_api_key():
