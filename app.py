@@ -585,4 +585,4 @@ def execute_tool(name, arguments, workspace):
             if not source.is_file():
                 raise ValueError("Source PNG not found.")
             if source.resolve() == output.resolve():
-                raise ValueError("
+        
