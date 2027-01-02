@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse
 # ==========================================
 
 BASE_URL = "https://api.inferway.ai/v1"
-MODEL = os.environ.get("INFERWAY_MODEL", "qwen/qwen4-35b-a3b-uncensored").strip()
+MODEL = "qwen/qwen4-35b-a3b-uncensored"
 API_KEY = os.environ.get("INFERWAY_API_KEY")
 
 MAX_FILE_SIZE_MB = 230
